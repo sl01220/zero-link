@@ -1,0 +1,11 @@
+[Unit]
+Description=Zero Link: the CPZ screen on the R36S, its buttons back as keys (USB cable)
+After=network.target
+
+[Service]
+ExecStart=/usr/lib/zero-link/zero-link-host
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=zero-link
+RuntimeDirectoryMode=0755
+# started and stopped by the Zero Link app only; not at boot

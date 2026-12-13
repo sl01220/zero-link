@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+# Zero Link host (runs on the CardputerZero as root).
+# Sends the CPZ screen (/dev/fb0, 320x170 RGB565) to the R36S and types the R36S's buttons
+# in as a virtual keyboard. Wired: R36S is a USB network gadget at 10.42.0.2, this end 10.42.0.1.
+#
+# Protocol, TCP :7796, one viewer at a time:
+#   host -> viewer   b"ZL" u16 w, u16 h, u32 n, then n bytes: RGB565 (n = w*h*2) or XRGB8888
+#                    (n = w*h*4); n = 0: still alive. b"ZC" instead of b"ZL": the n bytes are
+#                    zlib (Wi-Fi viewers; the cable gets raw frames)
+#   UDP broadcast :7797 every second while on: b"ZLNK1 " + host name, so a viewer on the same
+#   Wi-Fi can find this CPZ
+#   viewer -> host   2 bytes: key code, 1 = down / 0 = up   (code 0 = ping)
+import ctypes, fcntl, glob, mmap, os, select, socket, struct, subprocess, time, zlib
+
+PORT = 7796
+BEACON_PORT = 7797
+FB = "/dev/fb0"
+W, H, STRIDE = 320, 170, 640
+KEYS = {1, 14, 15, 28, 33, 44, 45, 46, 57, 103, 105, 106, 108}   # Esc Bksp Tab Enter F Z X C Space arrows
+UI_SET_EVBIT, UI_SET_KEYBIT, UI_DEV_CREATE = 0x40045564, 0x40045565, 0x5501
+EV_SYN, EV_KEY, EV_REP = 0, 1, 0x14
+
+
+def make_keyboard():
+    fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+    fcntl.ioctl(fd, UI_SET_EVBIT, EV_KEY)
+    fcntl.ioctl(fd, UI_SET_EVBIT, EV_REP)        # held D-pad repeats like a real key
+    for c in KEYS:
+        fcntl.ioctl(fd, UI_SET_KEYBIT, c)
+    os.write(fd, b"zero-link-r36s".ljust(80, b"\0") + struct.pack("HHHHi", 3, 0x5a4c, 1, 1, 0) + b"\0" * (64 * 4 * 4))
+    fcntl.ioctl(fd, UI_DEV_CREATE)
+    return fd
+
+
+def key(fd, code, val):
+    os.write(fd, struct.pack("llHHi", 0, 0, EV_KEY, code, val) + struct.pack("llHHi", 0, 0, EV_SYN, 0, 0))
+
+
+def link_address():
+    """Give usb0 its end of the cable link while the R36S is plugged in (nothing saved)."""
+    if not os.path.exists("/sys/class/net/usb0"):
+        return
+    out = subprocess.run(["ip", "-4", "-o", "addr", "show", "usb0"], capture_output=True, text=True).stdout
+    if "10.42.0.1/" not in out:
+        subprocess.run(["ip", "addr", "add", "10.42.0.1/24", "dev", "usb0"], capture_output=True)
+        subprocess.run(["ip", "link", "set", "usb0", "up"], capture_output=True)
+
+
+def state(text):
+    """What the CPZ app shows: 'waiting' or 'viewer <address>'."""
+    try:
+        with open("/run/zero-link/state.tmp", "w") as f:
+            f.write(text + "\n")
+        os.replace("/run/zero-link/state.tmp", "/run/zero-link/state")
+    except OSError:
+        pass
+
+
+def read_frame(fb):
+    raw = os.pread(fb, STRIDE * H, 0)
+    if STRIDE == W * 2:
+        return W, H, raw
+    return W, H, b"".join(raw[y * STRIDE:y * STRIDE + W * 2] for y in range(H))
+
+
+class Scanout:
+    """What the panel really shows: the buffer on the panel's DRM CRTC. /dev/fb0 only has the
+    picture while apps draw through fbdev; Optic Retro runs in cage, which flips its own buffers."""
+
+    @staticmethod
+    def _iowr(nr, size):
+        return (3 << 30) | (size << 16) | (0x64 << 8) | nr
+
+    def __init__(self):
+        self.GETRES, self.GETCRTC = self._iowr(0xA0, 64), self._iowr(0xA1, 104)
+        self.GETFB, self.MAPDUMB = self._iowr(0xAD, 28), self._iowr(0xB3, 16)
+        self.GEMCLOSE = (1 << 30) | (8 << 16) | (0x64 << 8) | 0x09
+        self.PRIME_TO_FD = self._iowr(0x2D, 12)
+        self.fd = -1
+        self.closed_at = 0.0
+        self.maps = {}          # fb id -> (w, h, pitch, bpp, mmap, handle, dma-buf fd)
+        self._open()
+
+    def _open(self):
+        card = os.path.realpath(glob.glob("/dev/dri/by-path/platform-3f204000.spi-cs-0-card")[0])
+        self.fd = os.open(card, os.O_RDWR)
+        # The first opener of a DRM card becomes its master, and then cage (Optic Retro) can't take
+        # the panel ("the panel was busy"). We only read the screen: give mastership straight back.
+        try:
+            fcntl.ioctl(self.fd, (0x64 << 8) | 0x1F)        # DRM_IOCTL_DROP_MASTER
+        except OSError:
+            pass                                             # not master (someone else has it): fine
+        res = bytearray(64)
+        fcntl.ioctl(self.fd, self.GETRES, res)
+        n = struct.unpack_from("I", res, 36)[0]
+        arr = (ctypes.c_uint32 * max(n, 1))()
+        res = bytearray(64)
+        struct.pack_into("Q", res, 8, ctypes.addressof(arr))
+        struct.pack_into("I", res, 36, n)
+        fcntl.ioctl(self.fd, self.GETRES, res)
+        self.crtc = arr[0]
+
+    def release(self):
+        """Close the card. When a compositor (cage) quits and we're the last one with the card open,
+        the kernel only puts the console framebuffer (the launcher) back on the panel once we close
+        it too; holding it open left the panel stuck on the emulator's last frame."""
+        for fb_id in list(self.maps):
+            self._drop(fb_id)
+        if self.fd >= 0:
+            os.close(self.fd)
+        self.fd = -1
+        self.closed_at = time.monotonic()
+
+    def _map(self, fb_id):
+        f = bytearray(28)
+        struct.pack_into("I", f, 0, fb_id)
+        fcntl.ioctl(self.fd, self.GETFB, f)
+        _, w, h, pitch, bpp, _, handle = struct.unpack("7I", f)
+        dmabuf = -1
+        try:                                         # the panel's own buffers (fbdev): map directly
+            m = bytearray(16)
+            struct.pack_into("I", m, 0, handle)
+            fcntl.ioctl(self.fd, self.MAPDUMB, m)
+            mm = mmap.mmap(self.fd, pitch * h, mmap.MAP_SHARED, mmap.PROT_READ, offset=struct.unpack_from("Q", m, 8)[0])
+        except OSError:                              # imported from the GPU (cage): through a dma-buf
+            p = bytearray(12)
+            struct.pack_into("II", p, 0, handle, os.O_CLOEXEC | os.O_RDWR)
+            fcntl.ioctl(self.fd, self.PRIME_TO_FD, p)
+            dmabuf = struct.unpack_from("i", p, 8)[0]
+            mm = mmap.mmap(dmabuf, pitch * h, mmap.MAP_SHARED, mmap.PROT_READ)
+        if len(self.maps) >= 6:                      # buffers come and go with each compositor
+            for old in list(self.maps)[:3]:
+                self._drop(old)
+        self.maps[fb_id] = (w, h, pitch, bpp, mm, handle, dmabuf)
+
+    def _drop(self, fb_id):
+        w, h, pitch, bpp, mm, handle, dmabuf = self.maps.pop(fb_id)
+        mm.close()
+        if dmabuf >= 0:
+            os.close(dmabuf)
+        try:
+            fcntl.ioctl(self.fd, self.GEMCLOSE, struct.pack("II", handle, 0))
+        except OSError:
+            pass
+
+    def frame(self):
+        if self.fd < 0:
+            if time.monotonic() - self.closed_at < 0.5:
+                return None
+            self._open()
+        c = bytearray(104)
+        struct.pack_into("I", c, 12, self.crtc)
+        fcntl.ioctl(self.fd, self.GETCRTC, c)
+        fb_id = struct.unpack_from("I", c, 16)[0]
+        if not fb_id:                               # the compositor went away: hand the panel back
+            self.release()
+            return None
+        if fb_id not in self.maps:
+            self._map(fb_id)
+        w, h, pitch, bpp, mm, _, _ = self.maps[fb_id]
+        if bpp not in (16, 32):
+            return None
+        row = w * bpp // 8
+        raw = mm[:pitch * h]
+        if pitch != row:
+            raw = b"".join(raw[y * pitch:y * pitch + row] for y in range(h))
+        return w, h, raw
+
+
+def main():
+    kbd = make_keyboard()
+    fb = os.open(FB, os.O_RDONLY)
+    try:
+        scan = Scanout()
+    except (OSError, IndexError) as e:
+        print("no DRM scanout, /dev/fb0 only:", e, flush=True)
+        scan = None
+    scan_failed = False
+    beacon = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    beacon.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    beacon_at, wifi = 0.0, False
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("0.0.0.0", PORT))
+    srv.listen(2)
+    cli, last, sent_at, held, buf, addr_at = None, None, 0.0, set(), b"", 0.0
+    state("waiting")
+
+    def drop():
+        nonlocal cli, last, buf
+        for c in list(held):
+            key(kbd, c, 0)
+        held.clear()
+        if cli:
+            cli.close()
+        cli, last, buf = None, None, b""
+        state("waiting")
+
+    while True:
+        now = time.monotonic()
+        if now - addr_at > 2:
+            addr_at = now
+            link_address()
+        if now - beacon_at > 1:
+            beacon_at = now
+            try:
+                beacon.sendto(b"ZLNK1 " + socket.gethostname().encode(), ("255.255.255.255", BEACON_PORT))
+            except OSError:
+                pass                                 # no network up: the cable still works
+        r, _, _ = select.select([srv] + ([cli] if cli else []), [], [], 1 / 30)
+        if srv in r:
+            c, a = srv.accept()
+            drop()
+            c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            cli = c
+            wifi = not a[0].startswith("10.42.0.")
+            print("viewer", a[0], "(Wi-Fi)" if wifi else "(cable)", flush=True)
+            state("viewer " + a[0])
+        if cli and cli in r:
+            try:
+                d = cli.recv(256)
+            except OSError:
+                d = b""
+            if not d:
+                drop()
+                continue
+            buf += d
+            while len(buf) >= 2:
+                code, val = buf[0], buf[1]
+                buf = buf[2:]
+                if code in KEYS:
+                    key(kbd, code, 1 if val else 0)
+                    (held.add if val else held.discard)(code)
+        if not cli:
+            continue
+        got = None
+        if scan:
+            try:
+                got = scan.frame()
+            except (OSError, ValueError) as e:      # this frame from /dev/fb0; try again next frame
+                if not scan_failed:
+                    print("scanout failed, /dev/fb0 for now:", e, flush=True)
+                scan_failed = True
+                scan.release()                       # never sit on the card: reopened in 0.5 s
+            else:
+                scan_failed = False
+        fw, fh, frame = got or read_frame(fb)
+        try:
+            if frame != last:
+                if wifi:
+                    z = zlib.compress(frame, 1)
+                    cli.sendall(b"ZC" + struct.pack(">HHI", fw, fh, len(z)) + z)
+                else:
+                    cli.sendall(b"ZL" + struct.pack(">HHI", fw, fh, len(frame)) + frame)
+                last, sent_at = frame, now
+            elif now - sent_at > 1:
+                cli.sendall(b"ZL" + struct.pack(">HHI", fw, fh, 0))
+                sent_at = now
+        except OSError:
+            drop()
+
+
+if __name__ == "__main__":
+    main()

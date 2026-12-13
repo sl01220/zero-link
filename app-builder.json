@@ -1,0 +1,31 @@
+{
+  "app_name": "Zero Link",
+  "package_name": "zero-link",
+  "version": "0.1.5",
+  "description": "The CardputerZero's screen on an R36S, its buttons back as keys",
+  "store": {
+    "summary": "Show the CPZ screen on an R36S over a USB cable and use its buttons as the CPZ's keys.",
+    "description": "Zero Link puts the CardputerZero's screen on an R36S handheld, twice the size, and lets the R36S's buttons work the CPZ.\n\n- Turn the R36S on, connect it to the CPZ's USB-C, turn the link on here and open Zero Link on the R36S.\n- A = OK, B = Esc, D-pad = F/Z/X/C, both sticks = arrows, X = Tab, Y = Backspace.\n- The link keeps running after you leave the app, so the R36S can drive every app; turn it off here.",
+    "categories": [
+      "System Tools"
+    ],
+    "screenshots": [],
+    "icon": "store/icon-256.png",
+    "license": "MIT",
+    "source_repo": "",
+    "author": {
+      "github": "zedward856-spec",
+      "display_name": "sl01220"
+    },
+    "share_code": "ZLNK",
+    "permissions": {
+      "camera": false,
+      "microphone": false,
+      "imu": false,
+      "network": false,
+      "additional_hardware": false,
+      "background_service": false,
+      "external_display": false
+    }
+  }
+}
