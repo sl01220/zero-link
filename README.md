@@ -1,7 +1,7 @@
 # Zero Link
 
 Puts the CardputerZero's screen on an R36S handheld and turns the R36S buttons into CPZ keys, over a
-USB cable. This is the CPZ end: a small app that starts and stops the link, plus the host service that
+USB cable or Wi-Fi. This is the CPZ end: a small app that starts and stops the link, plus the host service that
 does the work. The R36S end is [zero-link-r36s](https://github.com/zedward856-spec/zero-link-r36s).
 
 ## Use
@@ -11,6 +11,10 @@ does the work. The R36S end is [zero-link-r36s](https://github.com/zedward856-sp
 2. Open **Zero Link** on the CPZ and press OK. The status line walks through: waiting for the R36S,
    open Zero Link on the R36S, connected.
 3. On the R36S, open **Ports → ZeroLink**.
+
+**Over Wi-Fi** instead: put both on the same network, start the link here, then open Zero Link on the
+R36S; it finds the CPZ by itself. The R36S needs a supported USB Wi-Fi dongle, see
+[zero-link-r36s](https://github.com/zedward856-spec/zero-link-r36s#wi-fi).
 
 Press OK again to stop the link. The service never starts on its own at boot.
 
@@ -26,7 +30,7 @@ R36S buttons: A = Enter, B = Esc, X = Tab, Y = Backspace, D-pad = F/Z/X/C, stick
   falling back to `/dev/fb0`, and sends it as RGB565 frames (zlib-compressed over Wi-Fi);
 - types the keys it gets back through a uinput keyboard named `zero-link-r36s`;
 - drops DRM master and closes the card when idle, so other apps can take the panel;
-- broadcasts a UDP beacon on :7797 so an R36S on the same Wi-Fi can find it (experimental).
+- broadcasts a UDP beacon on :7797 so an R36S on the same Wi-Fi can find it.
 
 ## Install
 
