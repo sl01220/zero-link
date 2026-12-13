@@ -1,7 +1,7 @@
 {
   "app_name": "Zero Link",
   "package_name": "zero-link",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "The CardputerZero's screen on an R36S, its buttons back as keys",
   "store": {
     "summary": "Show the CPZ screen on an R36S over a USB cable and use its buttons as the CPZ's keys.",

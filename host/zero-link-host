@@ -78,8 +78,10 @@ class Scanout:
         self.PRIME_TO_FD = self._iowr(0x2D, 12)
         self.fd = -1
         self.closed_at = 0.0
+        self.checked_at = 0.0
         self.maps = {}          # fb id -> (w, h, pitch, bpp, mmap, handle, dma-buf fd)
-        self._open()
+        glob.glob("/dev/dri/by-path/platform-3f204000.spi-cs-0-card")[0]   # no panel: IndexError now
+        # Opened only while a viewer watches (frame()); release() when it goes.
 
     def _open(self):
         card = os.path.realpath(glob.glob("/dev/dri/by-path/platform-3f204000.spi-cs-0-card")[0])
@@ -99,6 +101,17 @@ class Scanout:
         struct.pack_into("I", res, 36, n)
         fcntl.ioctl(self.fd, self.GETRES, res)
         self.crtc = arr[0]
+
+    def others(self):
+        """Does any other process have the panel's DRM device open? (debugfs; we run as root)"""
+        try:
+            minor = os.minor(os.fstat(self.fd).st_rdev)
+            with open("/sys/kernel/debug/dri/%d/clients" % minor) as f:
+                rows = [l.split() for l in f.read().splitlines()[1:]]
+        except OSError:
+            return True                              # can't tell: leave things as they are
+        me = os.getpid()
+        return any(len(r) > 1 and r[1].isdigit() and int(r[1]) != me for r in rows)
 
     def release(self):
         """Close the card. When a compositor (cage) quits and we're the last one with the card open,
@@ -160,6 +173,15 @@ class Scanout:
         w, h, pitch, bpp, mm, _, _ = self.maps[fb_id]
         if bpp not in (16, 32):
             return None
+        # A 32-bit buffer is an app's (cage's): the console framebuffer is 16-bit. When the app
+        # quits, the kernel leaves its last frame on the panel and only puts the console back once
+        # the card's last user closes it, which is us. So: nobody else has it open -> let go.
+        now = time.monotonic()
+        if bpp == 32 and now - self.checked_at > 1:
+            self.checked_at = now
+            if not self.others():
+                self.release()
+                return None
         row = w * bpp // 8
         raw = mm[:pitch * h]
         if pitch != row:
@@ -191,6 +213,8 @@ def main():
         for c in list(held):
             key(kbd, c, 0)
         held.clear()
+        if scan:
+            scan.release()                           # nobody watching: don't hold the panel
         if cli:
             cli.close()
         cli, last, buf = None, None, b""
