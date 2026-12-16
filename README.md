@@ -2,7 +2,7 @@
 
 Puts the CardputerZero's screen on an R36S handheld and turns the R36S buttons into CPZ keys, over a
 USB cable or Wi-Fi. This is the CPZ end: a small app that starts and stops the link, plus the host service that
-does the work. The R36S end is [zero-link-r36s](https://github.com/zedward856-spec/zero-link-r36s).
+does the work. The R36S end is [zero-link-r36s](https://github.com/sl01220/zero-link-r36s).
 
 ## Use
 
@@ -14,7 +14,7 @@ does the work. The R36S end is [zero-link-r36s](https://github.com/zedward856-sp
 
 **Over Wi-Fi** instead: put both on the same network, start the link here, then open Zero Link on the
 R36S; it finds the CPZ by itself. The R36S needs a supported USB Wi-Fi dongle, see
-[zero-link-r36s](https://github.com/zedward856-spec/zero-link-r36s#wi-fi).
+[zero-link-r36s](https://github.com/sl01220/zero-link-r36s#wi-fi).
 
 Press OK again to stop the link. The service never starts on its own at boot.
 
@@ -34,7 +34,7 @@ R36S buttons: A = Enter, B = Esc, X = Tab, Y = Backspace, D-pad = F/Z/X/C, stick
 
 ## Install
 
-Download the `.deb` from [Releases](https://github.com/zedward856-spec/zero-link/releases), copy it to
+Download the `.deb` from [Releases](https://github.com/sl01220/zero-link/releases), copy it to
 the CPZ, then:
 
     sudo apt install ./zero-link_<version>_arm64.deb
